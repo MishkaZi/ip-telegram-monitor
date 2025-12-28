@@ -87,6 +87,19 @@ export class TelegramService {
    * Handle all incoming messages
    */
   private async handleMessage(msg: TelegramBot.Message): Promise<void> {
+    // SECURITY: Only respond to authorized user
+    if (msg.chat.id !== this.chatId) {
+      getLogger().warn(`Unauthorized access attempt from chat ID: ${msg.chat.id} (${msg.from?.username || 'unknown'})`);
+
+      // Optionally notify the unauthorized user
+      await this.bot.sendMessage(
+        msg.chat.id,
+        '🚫 Unauthorized. This bot is private.'
+      ).catch(() => {}); // Ignore errors for unauthorized users
+
+      return; // Stop processing
+    }
+
     const text = msg.text?.trim() || '';
 
     // Handle commands and button presses
