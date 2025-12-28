@@ -9,8 +9,8 @@ dist/
 
 # Data files (contain IP addresses)
 data/
-*.txt
-*.json
+data/*.txt
+data/*.json
 
 # Log files
 logs/
