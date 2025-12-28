@@ -1,0 +1,40 @@
+{
+  "name": "ip-monitor",
+  "version": "1.0.0",
+  "description": "Monitor external dynamic IP address and send Telegram notifications on changes",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "get-chat-id": "tsx scripts/get-chat-id.ts",
+    "test:ip": "tsx scripts/test-ip-checker.ts",
+    "clean": "rm -rf dist node_modules"
+  },
+  "keywords": [
+    "ip",
+    "monitor",
+    "telegram",
+    "bot",
+    "notification",
+    "dynamic-ip"
+  ],
+  "author": "MishkaZi",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MishkaZi/ip-telegram-monitor.git"
+  },
+  "dependencies": {
+    "axios": "^1.13.2",
+    "dotenv": "^17.2.3",
+    "node-telegram-bot-api": "^0.67.0",
+    "zod": "^4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.3",
+    "@types/node-telegram-bot-api": "^0.64.13",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}
