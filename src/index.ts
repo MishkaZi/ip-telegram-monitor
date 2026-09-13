@@ -27,6 +27,7 @@ import { getCurrentIP, saveCurrentIP, saveIPChange } from './services/storage';
 import { QBittorrentService } from './services/qbittorrent';
 import { TorrentMonitorService } from './services/torrent-monitor';
 import { WeatherMonitorService } from './services/weather-monitor';
+import { ImgenMonitorService } from './services/imgen-monitor';
 
 /**
  * Main application class
@@ -36,6 +37,7 @@ class IPMonitor {
   private qbittorrent: QBittorrentService;
   private torrentMonitor: TorrentMonitorService;
   private weatherMonitor: WeatherMonitorService;
+  private imgenMonitor: ImgenMonitorService;
   private monitoringInterval: NodeJS.Timeout | null = null;
 
   constructor() {
@@ -63,6 +65,10 @@ class IPMonitor {
     // Initialize weather service and inject into Telegram service
     this.weatherMonitor = new WeatherMonitorService(this.telegram);
     this.telegram.setWeatherService(this.weatherMonitor);
+
+    // Initialize image generation service and inject into Telegram service
+    this.imgenMonitor = new ImgenMonitorService(this.telegram);
+    this.telegram.setImgenService(this.imgenMonitor);
 
     // Set up graceful shutdown handlers
     this.setupShutdownHandlers();
@@ -100,6 +106,9 @@ class IPMonitor {
 
       // Start weather monitor (daily briefing scheduler)
       this.weatherMonitor.start();
+
+      // Start image server status monitor (gaming PC via ImGen)
+      this.imgenMonitor.start();
 
       // Check IP immediately on startup
       logger.info('Performing initial IP check...');
@@ -218,6 +227,14 @@ class IPMonitor {
         logger.info('Weather monitor stopped');
       } catch (error) {
         logger.error('Error stopping weather monitor', error);
+      }
+
+      // Stop image server status monitor
+      try {
+        this.imgenMonitor.stop();
+        logger.info('Image generation monitor stopped');
+      } catch (error) {
+        logger.error('Error stopping image generation monitor', error);
       }
 
       // Stop Telegram bot

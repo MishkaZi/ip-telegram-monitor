@@ -28,6 +28,7 @@ npm start  # Runs compiled dist/index.js
 npm run get-chat-id     # Helper to retrieve Telegram chat ID
 npm run test:ip         # Test IP checker service independently
 npm run test:weather    # Fetch live weather + preview the Telegram briefing
+npm run test:imgen      # ImGen status; add a prompt to generate one image into data/
 npm clean               # Remove dist and node_modules
 ```
 
@@ -58,7 +59,14 @@ The application uses a clean service-based architecture with four main services 
    - `src/services/weather-monitor.ts` - Schedules a daily briefing at `WEATHER_NOTIFY_HOUR` (default 7am `Asia/Jerusalem`) via a self-rescheduling `setTimeout` (DST-safe), evaluates threshold-based alerts (heat, sharav, dust, wind/hurricane, storms, cold), and sends via Telegram. Also serves the on-demand "🌤 Weather" button.
    - All thresholds and the location are configurable via `WEATHER_*` env vars (see `.env.example`); all have defaults, so no config is required to run.
 
-5. **Logger** (`src/utils/logger.ts`) - Centralized logging
+5. **Image Generation (ImGen)** - Generate images on the gaming PC
+   - `src/services/imgen-client.ts` - axios client for the ImGen web app (`/srv/apps/imgen`, `IMGEN_BASE_URL`, Bearer `IMGEN_API_KEY`). ImGen owns all ComfyUI/Wake-on-LAN logic; the bot never talks to the PC directly.
+   - `src/services/imgen-monitor.ts` - polls status every `IMGEN_STATUS_INTERVAL_MS`, announces online/offline transitions (2 identical readings, first reading is a silent baseline; after "Wake PC" the online message is sent even if `IMGEN_NOTIFY_STATUS=false`), per-chat settings (model/aspect/count/style) in `data/imgen-settings.json`, `buildRequest`, `waitForJob` (2 s polling, cancels after `IMGEN_TIMEOUT_MS`).
+   - Telegram UI in `telegram.ts`: "🎨 Image" submenu (✏️ New Image, ⚙️ Image Settings, 📡 Image Server, ⚡ Wake PC), commands `/img <prompt>`, `/image`, `/imgset`, `/imgstatus`, `/wake`, `/cancel`. Progress is one message edited at most every 3 s; results are JPG photos with inline "🔁 Again" and "📄 PNG" (sent as document).
+   - **Prompt routing:** "✏️ New Image" puts the chat in `pendingImagePrompt` and sends a force-reply starting with `IMAGE_PROMPT_HEADER`. The pending check runs before the command chain; replies quoting that header are routed to images *before* the generic `msg.reply_to_message` → torrent-search catch-all. Keep that order when adding reply-based flows.
+   - Inline buttons use short tokens into `imageRequests` (64-byte `callback_data` limit). `handleCallbackQuery` rejects queries from chats other than `TELEGRAM_CHAT_ID`.
+
+6. **Logger** (`src/utils/logger.ts`) - Centralized logging
    - Console output in development
    - File output (`logs/ip-monitor.log`) in production
    - Used by `getLogger()` throughout the codebase

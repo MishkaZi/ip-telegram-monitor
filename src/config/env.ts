@@ -243,6 +243,52 @@ const envSchema = z.object({
     .optional()
     .default('20')
     .transform((val) => parseFloat(val)),
+  // ==================================
+  // IMAGE GENERATION (ImGen)
+  // ==================================
+  // Talks to the ImGen web app (/srv/apps/imgen), which runs ComfyUI jobs on
+  // the gaming PC. The feature stays off while IMGEN_API_KEY is empty.
+
+  // Master switch for the image generation feature
+  IMGEN_ENABLED: z
+    .string()
+    .optional()
+    .default('true')
+    .transform((val) => val.toLowerCase() === 'true'),
+
+  // Base URL of the ImGen web app (loopback on this server)
+  IMGEN_BASE_URL: z
+    .string()
+    .url('IMGEN_BASE_URL must be a valid URL')
+    .optional()
+    .default('http://127.0.0.1:3002'),
+
+  // Static API key (same value as IMGEN_API_KEY in /srv/apps/imgen/.env)
+  IMGEN_API_KEY: z
+    .string()
+    .optional()
+    .default(''),
+
+  // Max time to wait for a generation incl. queue time (ms)
+  IMGEN_TIMEOUT_MS: z
+    .string()
+    .optional()
+    .default('300000')
+    .transform((val) => parseInt(val, 10)),
+
+  // How often to check whether the image server is online (ms)
+  IMGEN_STATUS_INTERVAL_MS: z
+    .string()
+    .optional()
+    .default('30000')
+    .transform((val) => parseInt(val, 10)),
+
+  // Send a message when the image server goes online/offline
+  IMGEN_NOTIFY_STATUS: z
+    .string()
+    .optional()
+    .default('true')
+    .transform((val) => val.toLowerCase() === 'true'),
 });
 
 /**

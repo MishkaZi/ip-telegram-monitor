@@ -1,0 +1,149 @@
+/**
+ * ImGen API Client
+ *
+ * Talks to the ImGen web app (/srv/apps/imgen), which fronts ComfyUI on the
+ * gaming PC. Authenticates with a static Bearer key (IMGEN_API_KEY).
+ */
+
+import axios from 'axios';
+import { config } from '../config/env';
+
+export interface ImgenSize {
+  label: string;
+  w: number;
+  h: number;
+}
+
+export interface ImgenModel {
+  id: string;
+  name: string;
+  installed: boolean;
+  missing: string[];
+  supportsLora: boolean;
+  sizes: ImgenSize[];
+  maxPixels: number;
+  sizeStep: number;
+  presets: Array<{ id: string; name: string }>;
+}
+
+export interface ImgenStylePreset {
+  id: string;
+  name: string;
+  suffix: string;
+}
+
+export interface ImgenStatus {
+  online: boolean;
+  configured?: boolean;
+  pcState: 'online' | 'comfy-down' | 'off' | 'unknown';
+  gpu?: { name: string; vramTotal: number; vramFree: number };
+  queue: { running: number; pending: number };
+  waking: boolean;
+  wakeConfigured: boolean;
+  models: ImgenModel[];
+  stylePresets: ImgenStylePreset[];
+  limits: { maxBatch: number; maxPixels: number };
+}
+
+export type ImgenJobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+
+export interface ImgenJob {
+  id: string;
+  status: ImgenJobStatus;
+  progress: { value: number; max: number; percent: number } | null;
+  queuePosition: number | null;
+  params: {
+    model: string;
+    prompt: string;
+    width: number;
+    height: number;
+    batch: number;
+    seed: number;
+    steps: number;
+    cfg: number;
+  };
+  images: number;
+  error?: string;
+  durationMs?: number;
+}
+
+export interface ImgenGenerateParams {
+  model: string;
+  prompt: string;
+  width: number;
+  height: number;
+  batch: number;
+  seed?: number;
+}
+
+export class ImgenApiError extends Error {
+  constructor(message: string, public readonly status?: number) {
+    super(message);
+    this.name = 'ImgenApiError';
+  }
+}
+
+const http = axios.create({
+  baseURL: config.IMGEN_BASE_URL,
+  timeout: 15000,
+  headers: {
+    Authorization: `Bearer ${config.IMGEN_API_KEY}`,
+    'User-Agent': 'IP-Monitor-Imgen/1.0',
+  },
+});
+
+/** Extracts the `{ error }` message ImGen returns, including from binary responses. */
+function toApiError(error: unknown): ImgenApiError {
+  if (!axios.isAxiosError(error)) {
+    return new ImgenApiError(error instanceof Error ? error.message : String(error));
+  }
+  const status = error.response?.status;
+  if (!status) {
+    return new ImgenApiError(`ImGen app unreachable (${error.code ?? error.message})`);
+  }
+  let data: unknown = error.response?.data;
+  if (Buffer.isBuffer(data) || data instanceof ArrayBuffer) {
+    try {
+      data = JSON.parse(Buffer.from(data as ArrayBuffer).toString('utf8'));
+    } catch {
+      data = undefined;
+    }
+  }
+  const message = data && typeof data === 'object' && 'error' in data ? String((data as { error: unknown }).error) : undefined;
+  return new ImgenApiError(message ?? `ImGen request failed (HTTP ${status})`, status);
+}
+
+async function call<T>(fn: () => Promise<{ data: T }>): Promise<T> {
+  try {
+    return (await fn()).data;
+  } catch (error) {
+    throw toApiError(error);
+  }
+}
+
+export const imgenClient = {
+  getStatus: (refresh = false) =>
+    call<ImgenStatus>(() => http.get('/api/status', { params: refresh ? { refresh: 1 } : undefined })),
+
+  generate: async (params: ImgenGenerateParams) =>
+    (await call<{ job: ImgenJob }>(() => http.post('/api/generate', params))).job,
+
+  getJob: async (id: string) =>
+    (await call<{ job: ImgenJob }>(() => http.get(`/api/jobs/${encodeURIComponent(id)}`))).job,
+
+  cancelJob: async (id: string) =>
+    (await call<{ job: ImgenJob }>(() => http.delete(`/api/jobs/${encodeURIComponent(id)}`))).job,
+
+  fetchImage: async (jobId: string, index: number, format: 'jpg' | 'png'): Promise<Buffer> => {
+    const data = await call<ArrayBuffer>(() =>
+      http.get('/api/image', {
+        params: { job: jobId, i: index, format, q: 92 },
+        responseType: 'arraybuffer',
+        timeout: 60000,
+      })
+    );
+    return Buffer.from(data);
+  },
+
+  wake: () => call<{ ok?: boolean; alreadyOnline?: boolean }>(() => http.post('/api/wake')),
+};

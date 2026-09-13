@@ -12,7 +12,8 @@
     "test:torapi": "tsx scripts/test-torapi.ts",
     "test:qbit": "tsx scripts/test-qbittorrent.ts",
     "test:weather": "tsx scripts/test-weather.ts",
-    "clean": "rm -rf dist node_modules"
+    "clean": "rm -rf dist node_modules",
+    "test:imgen": "tsx scripts/test-imgen.ts"
   },
   "keywords": [
     "ip",

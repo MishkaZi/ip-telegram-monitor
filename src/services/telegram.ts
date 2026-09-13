@@ -23,6 +23,32 @@ import type { TorrentMonitorService } from './torrent-monitor';
 import type { WeatherMonitorService } from './weather-monitor';
 import type { TorrentSearchResult } from './torapi';
 import { searchTorrents, resolveTorrentSource } from './torapi';
+import { ImgenApiError, type ImgenGenerateParams, type ImgenJob, type ImgenStatus } from './imgen-client';
+import { formatStatusLine, type ImgenChatSettings, type ImgenMonitorService } from './imgen-monitor';
+
+/** Header of the force-reply prompt; replies starting with it are image prompts. */
+const IMAGE_PROMPT_HEADER = '✏️ Describe the image';
+
+/** Every reply-keyboard label - tapping one cancels a pending image prompt. */
+const MENU_BUTTONS = new Set([
+  '🔍 Search Torrents', '🎨 Image', '🌤 Weather', '📊 IP Monitor',
+  '🌐 Current IP', '✅ Status', '📊 History', '⬅️ Back to Main',
+  '✏️ New Image', '⚙️ Image Settings', '📡 Image Server', '⚡ Wake PC',
+]);
+
+/** Max remembered image requests for inline buttons. */
+const IMAGE_REQUEST_CACHE_SIZE = 50;
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const rows: T[][] = [];
+  for (let i = 0; i < items.length; i += size) rows.push(items.slice(i, i + size));
+  return rows;
+}
+
+function progressBar(percent: number): string {
+  const filled = Math.round(Math.min(100, Math.max(0, percent)) / 10);
+  return '▓'.repeat(filled) + '░'.repeat(10 - filled);
+}
 
 /**
  * Telegram Bot Manager Class
@@ -46,6 +72,16 @@ export class TelegramService {
 
   // Pagination state for torrent searches
   private searchPagination: Map<number, { query: string; page: number; allResults: TorrentSearchResult[] }> = new Map();
+
+  // Image generation service (injected after construction)
+  private imgenMonitor?: ImgenMonitorService;
+
+  // Chats waiting for an image prompt after tapping "✏️ New Image"
+  private pendingImagePrompt: Set<number> = new Set();
+
+  // Recent image requests for inline buttons (callback_data is capped at 64 bytes)
+  private imageRequests: Map<string, { jobId: string; params: ImgenGenerateParams; seed?: number }> = new Map();
+  private nextImageRequestId = 0;
 
   constructor() {
     // Initialize the bot with your token
@@ -80,6 +116,15 @@ export class TelegramService {
   }
 
   /**
+   * Set the image generation service
+   * Called from index.ts after all services are initialized
+   */
+  setImgenService(imgenMonitor: ImgenMonitorService): void {
+    this.imgenMonitor = imgenMonitor;
+    getLogger().info('Image generation service injected into Telegram service');
+  }
+
+  /**
    * Start listening for commands
    * This enables polling to receive messages from users
    */
@@ -104,7 +149,8 @@ export class TelegramService {
     return {
       keyboard: [
         [
-          { text: '🔍 Search Torrents' }
+          { text: '🔍 Search Torrents' },
+          { text: '🎨 Image' }
         ],
         [
           { text: '🌤 Weather' },
@@ -166,6 +212,18 @@ export class TelegramService {
 
     const text = msg.text?.trim() || '';
 
+    // Waiting for an image prompt (after "✏️ New Image"). Menu buttons,
+    // commands and replies to other prompts cancel the wait and are handled below.
+    if (this.pendingImagePrompt.has(msg.chat.id)) {
+      this.pendingImagePrompt.delete(msg.chat.id);
+      const replyToOtherPrompt =
+        Boolean(msg.reply_to_message) && !msg.reply_to_message?.text?.startsWith(IMAGE_PROMPT_HEADER);
+      if (text && !text.startsWith('/') && !MENU_BUTTONS.has(text) && !replyToOtherPrompt) {
+        await this.handleImageGenerate(msg.chat.id, text);
+        return;
+      }
+    }
+
     // Handle commands and button presses
     if (text === '/start') {
       await this.handleStart(msg);
@@ -183,10 +241,27 @@ export class TelegramService {
       await this.handleHistory(msg, match);
     } else if (text === '/weather' || text === '🌤 Weather') {
       await this.handleWeather(msg);
+    } else if (text === '🎨 Image' || text === '/image' || text === '/img') {
+      await this.handleImageMenu(msg);
+    } else if (text === '✏️ New Image') {
+      await this.handleNewImageButton(msg);
+    } else if (text.startsWith('/img ') || text.startsWith('/image ')) {
+      await this.handleImageGenerate(msg.chat.id, text.replace(/^\/(img|image)\s+/, ''));
+    } else if (text === '⚙️ Image Settings' || text === '/imgset') {
+      await this.handleImageSettings(msg.chat.id);
+    } else if (text === '📡 Image Server' || text === '/imgstatus') {
+      await this.handleImageServerStatus(msg.chat.id);
+    } else if (text === '⚡ Wake PC' || text === '/wake') {
+      await this.handleWakePC(msg.chat.id);
+    } else if (text === '/cancel') {
+      await this.sendMessage(msg.chat.id, 'Cancelled.', { reply_markup: this.getKeyboard() });
     } else if (text === '🔍 Search Torrents') {
       await this.handleTorrentSearchButton(msg);
     } else if (text.startsWith('/torrent ') || text.startsWith('/t ')) {
       await this.handleTorrentSearch(msg);
+    } else if (msg.reply_to_message?.text?.startsWith(IMAGE_PROMPT_HEADER)) {
+      // Reply to an image prompt (e.g. after a bot restart cleared the pending state)
+      await this.handleImageGenerate(msg.chat.id, text);
     } else if (msg.reply_to_message) {
       // User replied to our force reply prompt - treat as search query
       await this.handleTorrentSearch(msg);
@@ -210,6 +285,7 @@ export class TelegramService {
 👋 Welcome to Torrent & IP Monitor Bot!
 
 🔍 Search and download torrents from multiple trackers
+🎨 Generate images on the gaming PC (local AI)
 🌤 Daily weather briefing with extreme-weather alerts
 📊 Monitor your server's IP address changes
 
@@ -339,6 +415,9 @@ Last checked: Just now
     const totalChanges = getHistoryCount();
     const uptime = this.getUptime();
     const checkInterval = config.CHECK_INTERVAL_MS / 60000;
+    const imageLine = this.imgenMonitor?.isEnabled()
+      ? `\nImage server: ${formatStatusLine(this.imgenMonitor.getCachedStatus())}`
+      : '';
 
     const message = `
 ✅ IP Monitor Status
@@ -347,7 +426,7 @@ Current IP: \`${currentIP || 'Not yet checked'}\`
 Uptime: ${uptime}
 Check interval: ${checkInterval} minutes
 Total IP changes: ${totalChanges}
-Monitoring: Active ✓
+Monitoring: Active ✓${imageLine}
     `.trim();
 
     await this.sendMessage(msg.chat.id, message, {
@@ -619,9 +698,21 @@ Total: ${totalCount} changes recorded
   private async handleCallbackQuery(query: TelegramBot.CallbackQuery): Promise<void> {
     const logger = getLogger();
 
+    // SECURITY: inline buttons are only honoured in the authorized chat
+    if (query.message?.chat.id !== this.chatId) {
+      logger.warn(`Unauthorized callback query from chat ID: ${query.message?.chat.id}`);
+      await this.bot.answerCallbackQuery(query.id, { text: '🚫 Unauthorized' }).catch(() => {});
+      return;
+    }
+
     try {
       // Parse callback data
       const data = JSON.parse(query.data || '{}') as { action: string; id?: string; query?: string; page?: number };
+
+      if (typeof data.action === 'string' && data.action.startsWith('img')) {
+        await this.handleImageCallback(query, data.action, data.id);
+        return;
+      }
 
       if (data.action === 'more') {
         // Load more results
@@ -788,6 +879,504 @@ Completed at: ${new Date().toLocaleString()}
       parse_mode: 'Markdown',
       reply_markup: this.getKeyboard()
     });
+  }
+
+  /**
+   * Send an image server online/offline notification
+   * Called by ImgenMonitorService on status transitions
+   */
+  async sendImgenStatus(message: string): Promise<void> {
+    await this.sendMessage(this.chatId, message);
+  }
+
+  // ==================================
+  // IMAGE GENERATION
+  // ==================================
+
+  /**
+   * Create Image submenu keyboard
+   */
+  private getImageKeyboard(): TelegramBot.ReplyKeyboardMarkup {
+    return {
+      keyboard: [
+        [{ text: '✏️ New Image' }],
+        [{ text: '⚙️ Image Settings' }, { text: '📡 Image Server' }],
+        [{ text: '⚡ Wake PC' }, { text: '⬅️ Back to Main' }],
+      ],
+      resize_keyboard: true,
+    };
+  }
+
+  private async ensureImgen(chatId: number): Promise<boolean> {
+    if (this.imgenMonitor?.isEnabled()) return true;
+    await this.sendMessage(chatId, '❌ Image generation is not enabled (IMGEN_API_KEY is not set).', {
+      reply_markup: this.getKeyboard(),
+    });
+    return false;
+  }
+
+  private describeImgenError(error: unknown): string {
+    if (error instanceof ImgenApiError) {
+      if (error.status === 404) return 'that image is no longer on the server (results are kept for 30 minutes).';
+      return error.message;
+    }
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  private rememberImageRequest(jobId: string, params: ImgenGenerateParams, seed?: number): string {
+    const token = (this.nextImageRequestId++).toString(36);
+    this.imageRequests.set(token, { jobId, params, seed });
+    if (this.imageRequests.size > IMAGE_REQUEST_CACHE_SIZE) {
+      const oldest = this.imageRequests.keys().next().value;
+      if (oldest !== undefined) this.imageRequests.delete(oldest);
+    }
+    return token;
+  }
+
+  /**
+   * Handle "🎨 Image" button - show image submenu with server status
+   */
+  private async handleImageMenu(msg: TelegramBot.Message): Promise<void> {
+    if (!(await this.ensureImgen(msg.chat.id))) return;
+
+    const imgen = this.imgenMonitor!;
+    const status = await imgen.getStatus().catch(() => null);
+    const settings = imgen.getSettings(msg.chat.id);
+
+    const message = [
+      '🎨 Image Generation',
+      '',
+      `Server: ${formatStatusLine(status)}`,
+      `Settings: ${imgen.describeSettings(settings, status)}`,
+      '',
+      'Tap ✏️ New Image, or send /img <prompt> anytime.',
+    ].join('\n');
+
+    await this.sendMessage(msg.chat.id, message, { reply_markup: this.getImageKeyboard() });
+  }
+
+  /**
+   * Handle "✏️ New Image" button - ask for the prompt with force reply
+   */
+  private async handleNewImageButton(msg: TelegramBot.Message): Promise<void> {
+    if (!(await this.ensureImgen(msg.chat.id))) return;
+
+    this.pendingImagePrompt.add(msg.chat.id);
+    const status = this.imgenMonitor!.getCachedStatus();
+    const offlineNote =
+      !status || !status.online ? `\n\n⚠️ ${formatStatusLine(status)} - generation will fail until it is back.` : '';
+
+    await this.bot.sendMessage(
+      msg.chat.id,
+      `${IMAGE_PROMPT_HEADER}:\n\nWrite what you want to see. /cancel to abort.${offlineNote}`,
+      {
+        reply_markup: {
+          force_reply: true,
+          input_field_placeholder: 'A red fox in a snowy forest…',
+        },
+      }
+    );
+  }
+
+  private async sendImageOffline(chatId: number, status: ImgenStatus | null): Promise<void> {
+    const lines = ['🔴 Image server is offline', formatStatusLine(status)];
+    if (status?.pcState === 'comfy-down') lines.push('', 'The PC is on but ComfyUI is not running.');
+
+    const canWake = Boolean(status?.wakeConfigured) && status?.pcState !== 'comfy-down';
+    await this.sendMessage(chatId, lines.join('\n'), {
+      reply_markup: canWake
+        ? { inline_keyboard: [[{ text: '⚡ Wake PC', callback_data: JSON.stringify({ action: 'imgWake' }) }]] }
+        : this.getImageKeyboard(),
+    });
+  }
+
+  private formatImageProgress(job: ImgenJob): string {
+    const p = job.params;
+    const details = `${p.width}×${p.height}${p.batch > 1 ? ` ×${p.batch}` : ''} · ${p.model}`;
+
+    if (job.status === 'queued') {
+      return `🕒 Queued${job.queuePosition ? ` · position ${job.queuePosition}` : ''}…\n${details}`;
+    }
+    if (job.progress) {
+      return `🎨 Generating ${progressBar(job.progress.percent)} ${job.progress.percent}%\nstep ${job.progress.value}/${job.progress.max} · ${details}`;
+    }
+    return `🎨 Starting…\n${details}`;
+  }
+
+  private formatImageCaption(job: ImgenJob): string {
+    const p = job.params;
+    const seconds = job.durationMs ? ` · ${(job.durationMs / 1000).toFixed(1)}s` : '';
+    const prompt = p.prompt.length > 800 ? `${p.prompt.slice(0, 800)}…` : p.prompt;
+    return `${prompt}\n\n${p.model} · ${p.width}×${p.height} · seed ${p.seed}${seconds}`;
+  }
+
+  /**
+   * Generate image(s) for a prompt using this chat's settings, show live
+   * progress, then send the results as photos.
+   *
+   * @param repeat - Previous request to run again with a new seed ("🔁 Again")
+   */
+  private async handleImageGenerate(chatId: number, prompt: string, repeat?: ImgenGenerateParams): Promise<void> {
+    if (!(await this.ensureImgen(chatId))) return;
+
+    const logger = getLogger();
+    const imgen = this.imgenMonitor!;
+    let progressMessageId: number | undefined;
+
+    try {
+      let params: ImgenGenerateParams;
+      if (repeat) {
+        params = { ...repeat, seed: -1 };
+      } else {
+        if (!prompt.trim()) {
+          await this.sendMessage(chatId, '✏️ The prompt is empty - send some text.', {
+            reply_markup: this.getImageKeyboard(),
+          });
+          return;
+        }
+        const status = await imgen.getStatus(true);
+        if (!status.online) {
+          await this.sendImageOffline(chatId, status);
+          return;
+        }
+        params = imgen.buildRequest(chatId, prompt.trim(), status);
+      }
+
+      logger.info(`Image generation requested (${params.model}, ${params.width}x${params.height} x${params.batch})`);
+
+      let job: ImgenJob;
+      try {
+        job = await imgen.generate(params);
+      } catch (error) {
+        if (error instanceof ImgenApiError && error.status === 503) {
+          await this.sendImageOffline(chatId, await imgen.getStatus(true).catch(() => null));
+          return;
+        }
+        throw error;
+      }
+
+      const token = this.rememberImageRequest(job.id, params);
+      const cancelKeyboard: TelegramBot.InlineKeyboardMarkup = {
+        inline_keyboard: [[{ text: '❌ Cancel', callback_data: JSON.stringify({ action: 'imgCancel', id: token }) }]],
+      };
+
+      const progress = await this.bot.sendMessage(chatId, this.formatImageProgress(job), { reply_markup: cancelKeyboard });
+      progressMessageId = progress.message_id;
+      await this.bot.sendChatAction(chatId, 'upload_photo').catch(() => {});
+
+      // Telegram rate-limits edits, so update at most every 3 seconds
+      let lastText = '';
+      let lastEditAt = 0;
+      let lastActionAt = Date.now();
+      const final = await imgen.waitForJob(job.id, async (update) => {
+        const now = Date.now();
+        const text = this.formatImageProgress(update);
+        if (text !== lastText && now - lastEditAt >= 3000) {
+          lastText = text;
+          lastEditAt = now;
+          await this.bot
+            .editMessageText(text, { chat_id: chatId, message_id: progressMessageId, reply_markup: cancelKeyboard })
+            .catch(() => {});
+        }
+        if (now - lastActionAt > 4500) {
+          lastActionAt = now;
+          await this.bot.sendChatAction(chatId, 'upload_photo').catch(() => {});
+        }
+      });
+
+      if (final.status !== 'done') {
+        const reason = final.status === 'cancelled' ? '🚫 Cancelled.' : `❌ Generation failed: ${final.error ?? 'unknown error'}`;
+        await this.bot.editMessageText(reason, { chat_id: chatId, message_id: progressMessageId }).catch(() => {});
+        return;
+      }
+
+      this.imageRequests.set(token, { jobId: final.id, params, seed: final.params.seed });
+      await this.bot.deleteMessage(chatId, progressMessageId).catch(() => {});
+      progressMessageId = undefined;
+
+      for (let i = 0; i < final.images; i++) {
+        const image = await imgen.fetchImage(final.id, i, 'jpg');
+        const isLast = i === final.images - 1;
+
+        const buttons: TelegramBot.InlineKeyboardButton[] = [
+          {
+            text: final.images > 1 ? `📄 PNG ${i + 1}` : '📄 PNG',
+            callback_data: JSON.stringify({ action: 'imgPng', id: `${token}.${i}` }),
+          },
+        ];
+        if (isLast) {
+          buttons.unshift({ text: '🔁 Again', callback_data: JSON.stringify({ action: 'imgAgain', id: token }) });
+        }
+
+        await this.sendPhoto(
+          chatId,
+          image,
+          { caption: isLast ? this.formatImageCaption(final) : undefined, reply_markup: { inline_keyboard: [buttons] } },
+          { filename: `imgen-${final.params.seed}-${i + 1}.jpg`, contentType: 'image/jpeg' }
+        );
+      }
+
+      logger.info(`Image generation delivered (${final.images} image(s) in ${final.durationMs ?? '?'} ms)`);
+    } catch (error) {
+      logger.error('Image generation failed', error);
+      const text = `❌ Image generation failed: ${this.describeImgenError(error)}`;
+      if (progressMessageId !== undefined) {
+        await this.bot.editMessageText(text, { chat_id: chatId, message_id: progressMessageId }).catch(() => {});
+      } else {
+        await this.sendMessage(chatId, text, { reply_markup: this.getImageKeyboard() }).catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * Handle "📡 Image Server" button - detailed status
+   */
+  private async handleImageServerStatus(chatId: number): Promise<void> {
+    if (!(await this.ensureImgen(chatId))) return;
+
+    try {
+      const status = await this.imgenMonitor!.getStatus(true);
+      const lines = ['📡 Image Server', '', formatStatusLine(status)];
+
+      if (status.online && status.gpu) {
+        const used = (status.gpu.vramTotal - status.gpu.vramFree) / 1024 ** 3;
+        lines.push(`VRAM: ${used.toFixed(1)} / ${(status.gpu.vramTotal / 1024 ** 3).toFixed(1)} GB`);
+      }
+      if (status.online) {
+        lines.push('', 'Models:');
+        for (const m of status.models) {
+          lines.push(`${m.installed ? '✅' : '⚠️'} ${m.name}${m.installed ? '' : ' (missing files)'}`);
+        }
+      }
+
+      const canWake = !status.online && status.wakeConfigured && status.pcState !== 'comfy-down';
+      await this.sendMessage(chatId, lines.join('\n'), {
+        reply_markup: canWake
+          ? { inline_keyboard: [[{ text: '⚡ Wake PC', callback_data: JSON.stringify({ action: 'imgWake' }) }]] }
+          : this.getImageKeyboard(),
+      });
+    } catch (error) {
+      getLogger().error('Failed to fetch image server status', error);
+      await this.sendMessage(chatId, `❌ ${this.describeImgenError(error)}`, { reply_markup: this.getImageKeyboard() });
+    }
+  }
+
+  /**
+   * Handle "⚡ Wake PC" button - send Wake-on-LAN via ImGen
+   */
+  private async handleWakePC(chatId: number): Promise<void> {
+    if (!(await this.ensureImgen(chatId))) return;
+
+    try {
+      const result = await this.imgenMonitor!.wake();
+      const text = result.alreadyOnline
+        ? '🟢 The image server is already online.'
+        : "⚡ Wake-on-LAN packet sent.\n\nThe PC should be ready in 1-2 minutes - I'll message you when the image server is online.";
+      await this.sendMessage(chatId, text, { reply_markup: this.getImageKeyboard() });
+    } catch (error) {
+      getLogger().error('Wake PC failed', error);
+      await this.sendMessage(chatId, `❌ Wake failed: ${this.describeImgenError(error)}`, {
+        reply_markup: this.getImageKeyboard(),
+      });
+    }
+  }
+
+  /**
+   * Show (or re-render) the inline settings picker
+   *
+   * @param editMessageId - Edit this message instead of sending a new one
+   */
+  private async handleImageSettings(chatId: number, editMessageId?: number): Promise<void> {
+    if (!(await this.ensureImgen(chatId))) return;
+
+    const imgen = this.imgenMonitor!;
+    const status = await imgen.getStatus().catch(() => null);
+    const settings = imgen.getSettings(chatId);
+    const model = imgen.pickModel(settings, status);
+
+    const button = (label: string, active: boolean, id: string): TelegramBot.InlineKeyboardButton => ({
+      text: active ? `✅ ${label}` : label,
+      callback_data: JSON.stringify({ action: 'imgSet', id }),
+    });
+
+    const rows: TelegramBot.InlineKeyboardButton[][] = [];
+    (status?.models ?? []).forEach((m, i) => {
+      rows.push([button(`${m.name}${m.installed || !status?.online ? '' : ' ⚠️'}`, m.id === model?.id, `m${i}`)]);
+    });
+    rows.push(...chunk(imgen.sizesFor(model).map((s, i) => button(s.label, s.label === settings.aspect, `a${i}`)), 4));
+    const maxBatch = status?.limits.maxBatch ?? 4;
+    rows.push(Array.from({ length: maxBatch }, (_, i) => button(`×${i + 1}`, settings.count === i + 1, `c${i + 1}`)));
+    rows.push(
+      ...chunk(
+        [
+          button('No style', !settings.style, 's-'),
+          ...(status?.stylePresets ?? []).map((s, i) => button(s.name, s.id === settings.style, `s${i}`)),
+        ],
+        3
+      )
+    );
+
+    const text = [
+      '⚙️ Image Settings',
+      '',
+      imgen.describeSettings(settings, status),
+      '',
+      status ? 'Tap to change (model · aspect · count · style):' : '⚠️ ImGen app unreachable - showing defaults.',
+    ].join('\n');
+
+    if (editMessageId !== undefined) {
+      await this.bot
+        .editMessageText(text, { chat_id: chatId, message_id: editMessageId, reply_markup: { inline_keyboard: rows } })
+        .catch(() => {});
+    } else {
+      await this.sendMessage(chatId, text, { reply_markup: { inline_keyboard: rows } });
+    }
+  }
+
+  /**
+   * Handle inline buttons of the image feature
+   */
+  private async handleImageCallback(query: TelegramBot.CallbackQuery, action: string, id?: string): Promise<void> {
+    const chatId = query.message!.chat.id;
+    const logger = getLogger();
+
+    try {
+      if (!this.imgenMonitor?.isEnabled()) {
+        await this.bot.answerCallbackQuery(query.id, { text: 'Image generation is disabled' });
+        return;
+      }
+      const imgen = this.imgenMonitor;
+
+      switch (action) {
+        case 'imgWake': {
+          await this.bot.answerCallbackQuery(query.id, { text: '⚡ Sending wake packet…' });
+          await this.handleWakePC(chatId);
+          return;
+        }
+
+        case 'imgSet': {
+          const status = await imgen.getStatus().catch(() => null);
+          const settings = imgen.getSettings(chatId);
+          const kind = id?.charAt(0);
+          const rest = id?.slice(1) ?? '';
+          let patch: Partial<ImgenChatSettings> | null = null;
+
+          if (kind === 'm') {
+            const m = status?.models[Number(rest)];
+            if (m) patch = { model: m.id };
+          } else if (kind === 'a') {
+            const s = imgen.sizesFor(imgen.pickModel(settings, status))[Number(rest)];
+            if (s) patch = { aspect: s.label };
+          } else if (kind === 'c') {
+            const n = Number(rest);
+            if (n >= 1 && n <= (status?.limits.maxBatch ?? 4)) patch = { count: n };
+          } else if (kind === 's') {
+            const style = status?.stylePresets[Number(rest)];
+            if (rest === '-') patch = { style: undefined };
+            else if (style) patch = { style: style.id };
+          }
+
+          if (!patch) {
+            await this.bot.answerCallbackQuery(query.id, { text: '⚠️ Option no longer available' });
+            return;
+          }
+          imgen.updateSettings(chatId, patch);
+          await this.bot.answerCallbackQuery(query.id, { text: '✅ Saved' });
+          await this.handleImageSettings(chatId, query.message!.message_id);
+          return;
+        }
+
+        case 'imgCancel': {
+          const entry = id ? this.imageRequests.get(id) : undefined;
+          if (!entry) {
+            await this.bot.answerCallbackQuery(query.id, { text: 'This job is no longer tracked' });
+            return;
+          }
+          await imgen.cancelJob(entry.jobId);
+          await this.bot.answerCallbackQuery(query.id, { text: '🚫 Cancelling…' });
+          return;
+        }
+
+        case 'imgAgain': {
+          const entry = id ? this.imageRequests.get(id) : undefined;
+          if (!entry) {
+            await this.bot.answerCallbackQuery(query.id, { text: 'Expired - send a new prompt', show_alert: true });
+            return;
+          }
+          await this.bot.answerCallbackQuery(query.id, { text: '🔁 Generating again…' });
+          await this.handleImageGenerate(chatId, entry.params.prompt, entry.params);
+          return;
+        }
+
+        case 'imgPng': {
+          const [token, index] = (id ?? '').split('.');
+          const entry = token ? this.imageRequests.get(token) : undefined;
+          if (!entry) {
+            await this.bot.answerCallbackQuery(query.id, { text: 'Expired - generate again', show_alert: true });
+            return;
+          }
+          await this.bot.answerCallbackQuery(query.id, { text: '📄 Preparing PNG…' });
+          await this.bot.sendChatAction(chatId, 'upload_document').catch(() => {});
+          const png = await imgen.fetchImage(entry.jobId, Number(index ?? 0), 'png');
+          await this.sendDocument(chatId, png, {}, {
+            filename: `imgen-${entry.seed ?? entry.jobId.slice(0, 8)}-${Number(index ?? 0) + 1}.png`,
+            contentType: 'image/png',
+          });
+          return;
+        }
+
+        default:
+          await this.bot.answerCallbackQuery(query.id);
+      }
+    } catch (error) {
+      logger.error(`Image callback "${action}" failed`, error);
+      await this.bot.answerCallbackQuery(query.id, { text: '❌ Failed' }).catch(() => {});
+      await this.sendMessage(chatId, `❌ ${this.describeImgenError(error)}`).catch(() => {});
+    }
+  }
+
+  /**
+   * Send a photo with retry logic (same backoff as sendMessage)
+   */
+  private async sendPhoto(
+    chatId: number,
+    photo: Buffer,
+    options: TelegramBot.SendPhotoOptions,
+    fileOptions: TelegramBot.FileOptions
+  ): Promise<void> {
+    await this.withSendRetry('photo', () => this.bot.sendPhoto(chatId, photo, options, fileOptions));
+  }
+
+  /**
+   * Send a document with retry logic (same backoff as sendMessage)
+   */
+  private async sendDocument(
+    chatId: number,
+    document: Buffer,
+    options: TelegramBot.SendDocumentOptions,
+    fileOptions: TelegramBot.FileOptions
+  ): Promise<void> {
+    await this.withSendRetry('document', () => this.bot.sendDocument(chatId, document, options, fileOptions));
+  }
+
+  private async withSendRetry(label: string, send: () => Promise<unknown>): Promise<void> {
+    const maxRetries = 3;
+    let lastError: Error | null = null;
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        await send();
+        return;
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        getLogger().warn(`Failed to send ${label} (attempt ${attempt}/${maxRetries})`, error);
+        if (attempt < maxRetries) {
+          await new Promise((resolve) => setTimeout(resolve, Math.pow(2, attempt - 1) * 1000));
+        }
+      }
+    }
+
+    throw lastError;
   }
 
   /**
