@@ -40,12 +40,14 @@ export interface ImgenStatus {
   queue: { running: number; pending: number };
   waking: boolean;
   wakeConfigured: boolean;
+  /** Gaming watcher on the PC; null when unknown. New jobs are held while active. */
+  gaming?: { active: boolean; reason?: string; since?: string } | null;
   models: ImgenModel[];
   stylePresets: ImgenStylePreset[];
   limits: { maxBatch: number; maxPixels: number };
 }
 
-export type ImgenJobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+export type ImgenJobStatus = 'held' | 'queued' | 'running' | 'done' | 'error' | 'cancelled';
 
 export interface ImgenJob {
   id: string;

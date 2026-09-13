@@ -994,6 +994,9 @@ Completed at: ${new Date().toLocaleString()}
     const p = job.params;
     const details = `${p.width}×${p.height}${p.batch > 1 ? ` ×${p.batch}` : ''} · ${p.model}`;
 
+    if (job.status === 'held') {
+      return `🎮 Waiting - the PC is busy gaming.\nThe image starts automatically when the game closes.\n${details}`;
+    }
     if (job.status === 'queued') {
       return `🕒 Queued${job.queuePosition ? ` · position ${job.queuePosition}` : ''}…\n${details}`;
     }

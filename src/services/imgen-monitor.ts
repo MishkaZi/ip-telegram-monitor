@@ -57,6 +57,7 @@ export function formatStatusLine(status: ImgenStatus | null | undefined): string
   if (!status) return '⚪ ImGen app unreachable';
   if (status.configured === false) return '⚙️ Image server not configured (COMFY_URL)';
   if (status.online) {
+    if (status.gaming?.active) return '🎮 PC busy (gaming) - new images start when the game closes';
     const gpu = status.gpu ? status.gpu.name.replace('NVIDIA GeForce ', '') : 'GPU';
     const busy = status.queue.running + status.queue.pending;
     return `🟢 Online — ${gpu} · ${busy ? `queue ${busy}` : 'idle'}`;
@@ -214,7 +215,7 @@ export class ImgenMonitorService {
    * snapshot. Cancels the job and throws after IMGEN_TIMEOUT_MS.
    */
   async waitForJob(jobId: string, onUpdate: (job: ImgenJob) => Promise<void>): Promise<ImgenJob> {
-    const deadline = Date.now() + config.IMGEN_TIMEOUT_MS;
+    let deadline = Date.now() + config.IMGEN_TIMEOUT_MS;
     let failures = 0;
 
     for (;;) {
@@ -232,6 +233,8 @@ export class ImgenMonitorService {
 
       if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') return job;
       await onUpdate(job);
+      // Waiting for a game to close doesn't count toward the timeout (ImGen expires held jobs itself)
+      if (job.status === 'held') deadline = Date.now() + config.IMGEN_TIMEOUT_MS;
 
       if (Date.now() > deadline) {
         await imgenClient.cancelJob(jobId).catch(() => undefined);
