@@ -252,7 +252,7 @@ export class ImgenMonitorService {
       await onUpdate(job);
       // Waiting for a game to close or for the prompt writer doesn't count toward the timeout
       // (ImGen expires held jobs and times out the writer itself)
-      if (job.status === 'held' || job.status === 'writing') deadline = Date.now() + config.IMGEN_TIMEOUT_MS;
+      if (job.status === 'held' || job.status === 'writing' || job.status === 'checking') deadline = Date.now() + config.IMGEN_TIMEOUT_MS;
 
       if (Date.now() > deadline) {
         await imgenClient.cancelJob(jobId).catch(() => undefined);

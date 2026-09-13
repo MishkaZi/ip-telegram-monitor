@@ -1000,6 +1000,14 @@ Completed at: ${new Date().toLocaleString()}
     if (job.status === 'writing') {
       return `✍️ Understanding your idea and writing a detailed prompt…\n${details}`;
     }
+    const attempt = job.review && job.review.round > 1 ? ` (attempt ${job.review.round}/${job.review.maxRounds})` : '';
+    if (job.status === 'checking') {
+      return `🔍 Inspecting the result${attempt}…\n${details}`;
+    }
+    if (job.progress && attempt) {
+      const fixing = job.review?.notes.length ? `\n🔧 Fixing: ${job.review.notes.join(' · ').slice(0, 300)}` : '';
+      return `🎨 Redrawing${attempt} ${progressBar(job.progress.percent)} ${job.progress.percent}%\nstep ${job.progress.value}/${job.progress.max} · ${details}${fixing}`;
+    }
     if (job.status === 'queued') {
       return `🕒 Queued${job.queuePosition ? ` · position ${job.queuePosition}` : ''}…\n${details}`;
     }
@@ -1016,7 +1024,13 @@ Completed at: ${new Date().toLocaleString()}
     const meta = `${p.model} · ${p.width}×${p.height} · seed ${p.seed}${seconds}`;
     if (job.aiWritten && job.originalPrompt) {
       // Telegram captions are limited to 1024 characters
-      return `✨ ${cut(p.prompt, 650)}\n\n💡 ${cut(job.originalPrompt, 180)}\n${meta}`;
+      const check =
+        job.review?.verdict === 'passed'
+          ? ` · ✅ checked${job.review.round > 1 ? ` (${job.review.round} attempts)` : ''}`
+          : job.review?.verdict === 'best-effort'
+            ? ` · ⚠️ best of ${job.review.round} attempts`
+            : '';
+      return `✨ ${cut(p.prompt, 600)}\n\n💡 ${cut(job.originalPrompt, 180)}\n${meta}${check}`;
     }
     return `${cut(p.prompt, 800)}\n\n${meta}`;
   }

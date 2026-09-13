@@ -51,7 +51,7 @@ export interface ImgenStatus {
   limits: { maxBatch: number; maxPixels: number };
 }
 
-export type ImgenJobStatus = 'held' | 'writing' | 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+export type ImgenJobStatus = 'held' | 'writing' | 'queued' | 'running' | 'checking' | 'done' | 'error' | 'cancelled';
 
 export interface ImgenJob {
   id: string;
@@ -74,6 +74,8 @@ export interface ImgenJob {
   /** What the user typed, when the AI prompt writer rewrote it into params.prompt. */
   originalPrompt?: string;
   aiWritten?: boolean;
+  /** AI check-and-redraw loop (only for AI-written jobs). */
+  review?: { round: number; maxRounds: number; notes: string[]; verdict?: 'passed' | 'best-effort'; score?: number };
 }
 
 export interface ImgenGenerateParams {
