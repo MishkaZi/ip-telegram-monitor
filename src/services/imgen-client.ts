@@ -24,6 +24,8 @@ export interface ImgenModel {
   maxPixels: number;
   sizeStep: number;
   presets: Array<{ id: string; name: string }>;
+  /** Offered to the prompt writer in Auto mode. */
+  autoEligible?: boolean;
 }
 
 export interface ImgenStylePreset {
@@ -42,12 +44,14 @@ export interface ImgenStatus {
   wakeConfigured: boolean;
   /** Gaming watcher on the PC; null when unknown. New jobs are held while active. */
   gaming?: { active: boolean; reason?: string; since?: string } | null;
+  /** LLM on the PC that turns ideas into detailed prompts. */
+  promptWriter?: { configured: boolean; online: boolean };
   models: ImgenModel[];
   stylePresets: ImgenStylePreset[];
   limits: { maxBatch: number; maxPixels: number };
 }
 
-export type ImgenJobStatus = 'held' | 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+export type ImgenJobStatus = 'held' | 'writing' | 'queued' | 'running' | 'done' | 'error' | 'cancelled';
 
 export interface ImgenJob {
   id: string;
@@ -67,15 +71,23 @@ export interface ImgenJob {
   images: number;
   error?: string;
   durationMs?: number;
+  /** What the user typed, when the AI prompt writer rewrote it into params.prompt. */
+  originalPrompt?: string;
+  aiWritten?: boolean;
 }
 
 export interface ImgenGenerateParams {
+  /** Model id, or "auto" to let the prompt writer choose. */
   model: string;
   prompt: string;
   width: number;
   height: number;
   batch: number;
   seed?: number;
+  /** Style preset id. */
+  style?: string;
+  /** Run the AI prompt writer first. */
+  enhance?: boolean;
 }
 
 export class ImgenApiError extends Error {

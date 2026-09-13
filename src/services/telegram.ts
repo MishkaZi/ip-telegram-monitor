@@ -24,7 +24,7 @@ import type { WeatherMonitorService } from './weather-monitor';
 import type { TorrentSearchResult } from './torapi';
 import { searchTorrents, resolveTorrentSource } from './torapi';
 import { ImgenApiError, type ImgenGenerateParams, type ImgenJob, type ImgenStatus } from './imgen-client';
-import { formatStatusLine, type ImgenChatSettings, type ImgenMonitorService } from './imgen-monitor';
+import { AUTO_MODEL_ID, formatStatusLine, type ImgenChatSettings, type ImgenMonitorService } from './imgen-monitor';
 
 /** Header of the force-reply prompt; replies starting with it are image prompts. */
 const IMAGE_PROMPT_HEADER = '✏️ Describe the image';
@@ -997,6 +997,9 @@ Completed at: ${new Date().toLocaleString()}
     if (job.status === 'held') {
       return `🎮 Waiting - the PC is busy gaming.\nThe image starts automatically when the game closes.\n${details}`;
     }
+    if (job.status === 'writing') {
+      return `✍️ Understanding your idea and writing a detailed prompt…\n${details}`;
+    }
     if (job.status === 'queued') {
       return `🕒 Queued${job.queuePosition ? ` · position ${job.queuePosition}` : ''}…\n${details}`;
     }
@@ -1009,8 +1012,13 @@ Completed at: ${new Date().toLocaleString()}
   private formatImageCaption(job: ImgenJob): string {
     const p = job.params;
     const seconds = job.durationMs ? ` · ${(job.durationMs / 1000).toFixed(1)}s` : '';
-    const prompt = p.prompt.length > 800 ? `${p.prompt.slice(0, 800)}…` : p.prompt;
-    return `${prompt}\n\n${p.model} · ${p.width}×${p.height} · seed ${p.seed}${seconds}`;
+    const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+    const meta = `${p.model} · ${p.width}×${p.height} · seed ${p.seed}${seconds}`;
+    if (job.aiWritten && job.originalPrompt) {
+      // Telegram captions are limited to 1024 characters
+      return `✨ ${cut(p.prompt, 650)}\n\n💡 ${cut(job.originalPrompt, 180)}\n${meta}`;
+    }
+    return `${cut(p.prompt, 800)}\n\n${meta}`;
   }
 
   /**
@@ -1093,7 +1101,11 @@ Completed at: ${new Date().toLocaleString()}
         return;
       }
 
-      this.imageRequests.set(token, { jobId: final.id, params, seed: final.params.seed });
+      // "🔁 Again" reuses the AI-written prompt and chosen model instead of rewriting it
+      const againParams: ImgenGenerateParams = final.aiWritten
+        ? { model: final.params.model, prompt: final.params.prompt, width: final.params.width, height: final.params.height, batch: final.params.batch }
+        : params;
+      this.imageRequests.set(token, { jobId: final.id, params: againParams, seed: final.params.seed });
       await this.bot.deleteMessage(chatId, progressMessageId).catch(() => {});
       progressMessageId = undefined;
 
@@ -1203,12 +1215,17 @@ Completed at: ${new Date().toLocaleString()}
     });
 
     const rows: TelegramBot.InlineKeyboardButton[][] = [];
+    const writer = Boolean(status?.promptWriter?.configured);
+    if (writer) rows.push([button('✨ Auto (AI picks the model)', model?.id === AUTO_MODEL_ID, 'm-')]);
     (status?.models ?? []).forEach((m, i) => {
       rows.push([button(`${m.name}${m.installed || !status?.online ? '' : ' ⚠️'}`, m.id === model?.id, `m${i}`)]);
     });
     rows.push(...chunk(imgen.sizesFor(model).map((s, i) => button(s.label, s.label === settings.aspect, `a${i}`)), 4));
     const maxBatch = status?.limits.maxBatch ?? 4;
     rows.push(Array.from({ length: maxBatch }, (_, i) => button(`×${i + 1}`, settings.count === i + 1, `c${i + 1}`)));
+    if (writer && model?.id !== AUTO_MODEL_ID) {
+      rows.push([button(`✍️ AI prompt writer: ${settings.aiWrite !== false ? 'ON' : 'OFF'}`, false, 'w')]);
+    }
     rows.push(
       ...chunk(
         [
@@ -1264,7 +1281,11 @@ Completed at: ${new Date().toLocaleString()}
           const rest = id?.slice(1) ?? '';
           let patch: Partial<ImgenChatSettings> | null = null;
 
-          if (kind === 'm') {
+          if (kind === 'm' && rest === '-') {
+            patch = { model: AUTO_MODEL_ID };
+          } else if (kind === 'w') {
+            patch = { aiWrite: settings.aiWrite === false };
+          } else if (kind === 'm') {
             const m = status?.models[Number(rest)];
             if (m) patch = { model: m.id };
           } else if (kind === 'a') {

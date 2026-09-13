@@ -30,6 +30,8 @@ export interface ImgenChatSettings {
   aspect: string;
   count: number;
   style?: string;
+  /** AI prompt writer on/off (default on when the server has one). */
+  aiWrite?: boolean;
 }
 
 const DEFAULT_SETTINGS: ImgenChatSettings = { aspect: '1:1', count: 1 };
@@ -44,6 +46,21 @@ export const DEFAULT_ASPECTS: ImgenSize[] = [
   { label: '9:16', w: 768, h: 1344 },
   { label: '21:9', w: 1536, h: 640 },
 ];
+
+export const AUTO_MODEL_ID = 'auto';
+
+/** Pseudo model for "let the AI pick"; sizes are mapped to the chosen model by ImGen. */
+const AUTO_MODEL: ImgenModel = {
+  id: AUTO_MODEL_ID,
+  name: '✨ Auto',
+  installed: true,
+  missing: [],
+  supportsLora: false,
+  sizes: DEFAULT_ASPECTS,
+  maxPixels: 2_359_296,
+  sizeStep: 16,
+  presets: [],
+};
 
 /** Consecutive identical readings required before announcing a change. */
 const DEBOUNCE_READINGS = 2;
@@ -233,8 +250,9 @@ export class ImgenMonitorService {
 
       if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') return job;
       await onUpdate(job);
-      // Waiting for a game to close doesn't count toward the timeout (ImGen expires held jobs itself)
-      if (job.status === 'held') deadline = Date.now() + config.IMGEN_TIMEOUT_MS;
+      // Waiting for a game to close or for the prompt writer doesn't count toward the timeout
+      // (ImGen expires held jobs and times out the writer itself)
+      if (job.status === 'held' || job.status === 'writing') deadline = Date.now() + config.IMGEN_TIMEOUT_MS;
 
       if (Date.now() > deadline) {
         await imgenClient.cancelJob(jobId).catch(() => undefined);
@@ -258,6 +276,7 @@ export class ImgenMonitorService {
 
   /** The chosen model if usable, otherwise the first installed one. */
   pickModel(settings: ImgenChatSettings, status: ImgenStatus | null): ImgenModel | undefined {
+    if (status?.promptWriter?.configured && (!settings.model || settings.model === AUTO_MODEL_ID)) return AUTO_MODEL;
     const models = status?.models ?? [];
     const chosen = models.find((m) => m.id === settings.model);
     if (chosen && (chosen.installed || !status?.online)) return chosen;
@@ -271,7 +290,10 @@ export class ImgenMonitorService {
   describeSettings(settings: ImgenChatSettings, status: ImgenStatus | null): string {
     const model = this.pickModel(settings, status);
     const style = status?.stylePresets.find((s) => s.id === settings.style);
-    return `${model?.name ?? 'default model'} · ${settings.aspect} · ×${settings.count} · style: ${style?.name ?? 'none'}`;
+    const writer = status?.promptWriter?.configured
+      ? ` · AI writer: ${model?.id === AUTO_MODEL_ID || settings.aiWrite !== false ? 'on' : 'off'}`
+      : '';
+    return `${model?.name ?? 'default model'} · ${settings.aspect} · ×${settings.count} · style: ${style?.name ?? 'none'}${writer}`;
   }
 
   /** Turn a prompt + this chat's settings into an ImGen request. */
@@ -289,10 +311,14 @@ export class ImgenMonitorService {
     const size = sizes.find((s) => s.label === settings.aspect) ?? sizes[0] ?? DEFAULT_ASPECTS[0]!;
     const style = status.stylePresets.find((s) => s.id === settings.style);
     const batch = Math.min(Math.max(1, settings.count), status.limits.maxBatch);
+    const enhance = model.id === AUTO_MODEL_ID || (Boolean(status.promptWriter?.configured) && settings.aiWrite !== false);
 
+    // ImGen applies the style itself (as a hint for the prompt writer, or as a prompt suffix)
     return {
       model: model.id,
-      prompt: style ? `${prompt}${style.suffix}` : prompt,
+      prompt,
+      style: style?.id,
+      enhance: enhance || undefined,
       width: size.w,
       height: size.h,
       batch,
