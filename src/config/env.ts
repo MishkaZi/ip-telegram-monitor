@@ -77,6 +77,172 @@ const envSchema = z.object({
     .enum(['development', 'production'])
     .optional()
     .default('production'),
+
+  // Torrent Configuration
+  TORAPI_BASE_URL: z
+    .string()
+    .url('TORAPI_BASE_URL must be a valid URL')
+    .optional()
+    .default('http://localhost:8443'),
+
+  TORAPI_TIMEOUT_MS: z
+    .string()
+    .optional()
+    .default('15000')
+    .transform((val) => parseInt(val, 10)),
+
+  QBITTORRENT_BASE_URL: z
+    .string()
+    .url('QBITTORRENT_BASE_URL must be a valid URL')
+    .min(1, 'QBITTORRENT_BASE_URL is required for torrent features'),
+
+  QBITTORRENT_USERNAME: z
+    .string()
+    .min(1, 'QBITTORRENT_USERNAME is required for torrent features'),
+
+  QBITTORRENT_PASSWORD: z
+    .string()
+    .min(1, 'QBITTORRENT_PASSWORD is required for torrent features'),
+
+  QBITTORRENT_CATEGORY: z
+    .string()
+    .optional()
+    .default(''),
+
+  QBITTORRENT_DOWNLOAD_PATH: z
+    .string()
+    .optional()
+    .default(''),
+
+  TORRENT_CHECK_INTERVAL_MS: z
+    .string()
+    .optional()
+    .default('60000')
+    .transform((val) => parseInt(val, 10)),
+
+  TORRENT_MAX_RESULTS: z
+    .string()
+    .optional()
+    .default('10')
+    .transform((val) => parseInt(val, 10)),
+
+  // ==================================
+  // WEATHER CONFIGURATION
+  // ==================================
+  // Uses Open-Meteo (https://open-meteo.com) - free, no API key required.
+
+  // Master switch for the weather feature
+  WEATHER_ENABLED: z
+    .string()
+    .optional()
+    .default('true')
+    .transform((val) => val.toLowerCase() === 'true'),
+
+  // Location to monitor (decimal degrees). Defaults to Tirat Carmel, Israel.
+  WEATHER_LATITUDE: z
+    .string()
+    .optional()
+    .default('32.7597')
+    .transform((val) => parseFloat(val)),
+
+  WEATHER_LONGITUDE: z
+    .string()
+    .optional()
+    .default('34.9714')
+    .transform((val) => parseFloat(val)),
+
+  // Human-readable name used in messages
+  WEATHER_LOCATION_NAME: z
+    .string()
+    .optional()
+    .default('Tirat Carmel'),
+
+  // IANA timezone used for scheduling and forecast alignment
+  WEATHER_TIMEZONE: z
+    .string()
+    .optional()
+    .default('Asia/Jerusalem'),
+
+  // Hour of day (0-23, local to WEATHER_TIMEZONE) to send the daily briefing
+  WEATHER_NOTIFY_HOUR: z
+    .string()
+    .optional()
+    .default('7')
+    .transform((val) => parseInt(val, 10))
+    .refine((val) => val >= 0 && val <= 23, 'WEATHER_NOTIFY_HOUR must be 0-23'),
+
+  // Request timeout for weather API calls (ms)
+  WEATHER_TIMEOUT_MS: z
+    .string()
+    .optional()
+    .default('10000')
+    .transform((val) => parseInt(val, 10)),
+
+  // If true, send a briefing even when no extreme conditions are found.
+  // If false, only message you when there is something worth acting on.
+  WEATHER_ALWAYS_NOTIFY: z
+    .string()
+    .optional()
+    .default('true')
+    .transform((val) => val.toLowerCase() === 'true'),
+
+  // --- Alert thresholds (tune to taste) ---
+
+  // Daytime high at/above this (°C) => heat alert (close windows / AC)
+  WEATHER_TEMP_MAX_THRESHOLD: z
+    .string()
+    .optional()
+    .default('30')
+    .transform((val) => parseFloat(val)),
+
+  // Overnight low at/below this (°C) => cold alert
+  WEATHER_TEMP_MIN_THRESHOLD: z
+    .string()
+    .optional()
+    .default('5')
+    .transform((val) => parseFloat(val)),
+
+  // Hamsin / Sharav = hot AND dry: high at/above this temp (°C) ...
+  WEATHER_SHARAV_TEMP_THRESHOLD: z
+    .string()
+    .optional()
+    .default('32')
+    .transform((val) => parseFloat(val)),
+
+  // ... AND daytime minimum humidity at/below this (%)
+  WEATHER_HUMIDITY_LOW_THRESHOLD: z
+    .string()
+    .optional()
+    .default('30')
+    .transform((val) => parseFloat(val)),
+
+  // Wind gusts at/above this (km/h) => strong wind alert
+  WEATHER_WIND_GUST_THRESHOLD: z
+    .string()
+    .optional()
+    .default('50')
+    .transform((val) => parseFloat(val)),
+
+  // Dust concentration at/above this (µg/m³) => dusty air (close windows)
+  WEATHER_DUST_THRESHOLD: z
+    .string()
+    .optional()
+    .default('100')
+    .transform((val) => parseFloat(val)),
+
+  // Dust at/above this (µg/m³) => severe dust storm
+  WEATHER_DUST_STORM_THRESHOLD: z
+    .string()
+    .optional()
+    .default('500')
+    .transform((val) => parseFloat(val)),
+
+  // Total daily precipitation at/above this (mm) => heavy rain alert
+  WEATHER_RAIN_THRESHOLD: z
+    .string()
+    .optional()
+    .default('20')
+    .transform((val) => parseFloat(val)),
 });
 
 /**

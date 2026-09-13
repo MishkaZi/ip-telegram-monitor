@@ -9,6 +9,9 @@
     "start": "node dist/index.js",
     "get-chat-id": "tsx scripts/get-chat-id.ts",
     "test:ip": "tsx scripts/test-ip-checker.ts",
+    "test:torapi": "tsx scripts/test-torapi.ts",
+    "test:qbit": "tsx scripts/test-qbittorrent.ts",
+    "test:weather": "tsx scripts/test-weather.ts",
     "clean": "rm -rf dist node_modules"
   },
   "keywords": [
@@ -26,6 +29,8 @@
     "url": "https://github.com/MishkaZi/ip-telegram-monitor.git"
   },
   "dependencies": {
+    "@ctrl/qbittorrent": "^9.12.2",
+    "@ctrl/torrent-file": "^4.5.0",
     "axios": "^1.13.2",
     "dotenv": "^17.2.3",
     "node-telegram-bot-api": "^0.67.0",

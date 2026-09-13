@@ -24,12 +24,18 @@ import { initLogger, getLogger } from './utils/logger';
 import { TelegramService } from './services/telegram';
 import { getCurrentIP as fetchCurrentIP } from './services/ip-checker';
 import { getCurrentIP, saveCurrentIP, saveIPChange } from './services/storage';
+import { QBittorrentService } from './services/qbittorrent';
+import { TorrentMonitorService } from './services/torrent-monitor';
+import { WeatherMonitorService } from './services/weather-monitor';
 
 /**
  * Main application class
  */
 class IPMonitor {
   private telegram: TelegramService;
+  private qbittorrent: QBittorrentService;
+  private torrentMonitor: TorrentMonitorService;
+  private weatherMonitor: WeatherMonitorService;
   private monitoringInterval: NodeJS.Timeout | null = null;
 
   constructor() {
@@ -47,6 +53,17 @@ class IPMonitor {
     // Initialize Telegram service
     this.telegram = new TelegramService();
 
+    // Initialize torrent services
+    this.qbittorrent = new QBittorrentService();
+    this.torrentMonitor = new TorrentMonitorService(this.qbittorrent, this.telegram);
+
+    // Inject torrent services into Telegram service
+    this.telegram.setTorrentServices(this.qbittorrent, this.torrentMonitor);
+
+    // Initialize weather service and inject into Telegram service
+    this.weatherMonitor = new WeatherMonitorService(this.telegram);
+    this.telegram.setWeatherService(this.weatherMonitor);
+
     // Set up graceful shutdown handlers
     this.setupShutdownHandlers();
   }
@@ -62,8 +79,27 @@ class IPMonitor {
       logger.info(`Telegram chat ID: ${config.TELEGRAM_CHAT_ID}`);
       logger.info('');
 
+      // Test qBittorrent connection
+      logger.info('Testing qBittorrent connection...');
+      const qbConnected = await this.qbittorrent.testConnection();
+      if (!qbConnected) {
+        logger.warn('⚠️  qBittorrent connection failed - torrent features disabled');
+        logger.warn('   IP monitoring will still work');
+      } else {
+        logger.info('✓ qBittorrent connected');
+      }
+      logger.info('');
+
       // Start Telegram bot (listen for commands)
       this.telegram.startListening();
+
+      // Start torrent monitor (if qBittorrent connected)
+      if (qbConnected) {
+        this.torrentMonitor.start();
+      }
+
+      // Start weather monitor (daily briefing scheduler)
+      this.weatherMonitor.start();
 
       // Check IP immediately on startup
       logger.info('Performing initial IP check...');
@@ -165,7 +201,23 @@ class IPMonitor {
       // Stop the monitoring interval
       if (this.monitoringInterval) {
         clearInterval(this.monitoringInterval);
-        logger.info('Stopped monitoring interval');
+        logger.info('Stopped IP monitoring interval');
+      }
+
+      // Stop torrent monitor
+      try {
+        this.torrentMonitor.stop();
+        logger.info('Torrent monitor stopped');
+      } catch (error) {
+        logger.error('Error stopping torrent monitor', error);
+      }
+
+      // Stop weather monitor
+      try {
+        this.weatherMonitor.stop();
+        logger.info('Weather monitor stopped');
+      } catch (error) {
+        logger.error('Error stopping weather monitor', error);
       }
 
       // Stop Telegram bot

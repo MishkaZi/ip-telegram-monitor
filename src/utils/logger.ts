@@ -38,11 +38,10 @@ class Logger {
   }
 
   /**
-   * Format a log message with timestamp and level
+   * Format a log message with level only (systemd already shows timestamp)
    */
   private format(level: LogLevel, message: string): string {
-    const timestamp = new Date().toISOString();
-    return `[${timestamp}] [${level.toUpperCase()}] ${message}`;
+    return `[${level.toUpperCase()}] ${message}`;
   }
 
   /**
