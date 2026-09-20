@@ -1110,7 +1110,12 @@ Completed at: ${new Date().toLocaleString()}
       });
 
       if (final.status !== 'done') {
-        const reason = final.status === 'cancelled' ? '🚫 Cancelled.' : `❌ Generation failed: ${final.error ?? 'unknown error'}`;
+        const reason =
+          final.status === 'cancelled'
+            ? '🚫 Cancelled.'
+            : final.status === 'expired'
+              ? '⏳ The PC stayed busy for too long and the request expired. Send it again when the game is over.'
+              : `❌ Generation failed: ${final.error ?? 'unknown error'}`;
         await this.bot.editMessageText(reason, { chat_id: chatId, message_id: progressMessageId }).catch(() => {});
         return;
       }

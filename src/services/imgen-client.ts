@@ -53,7 +53,9 @@ export interface ImgenStatus {
   limits: { maxBatch: number; maxPixels: number };
 }
 
-export type ImgenJobStatus = 'held' | 'writing' | 'queued' | 'running' | 'checking' | 'done' | 'error' | 'cancelled';
+/** `expired`: held for a game longer than ImGen's HOLD_MAX_MS — the job has to be sent again. */
+export type ImgenJobStatus = 'held' | 'writing' | 'queued' | 'running' | 'checking' | 'done' | 'error' | 'cancelled' | 'expired';
+export const IMGEN_SETTLED: readonly ImgenJobStatus[] = ['done', 'error', 'cancelled', 'expired'];
 
 export interface ImgenJob {
   id: string;

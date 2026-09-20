@@ -16,6 +16,7 @@ import { config } from '../config/env';
 import { getLogger } from '../utils/logger';
 import {
   imgenClient,
+  IMGEN_SETTLED,
   ImgenApiError,
   type ImgenGenerateParams,
   type ImgenJob,
@@ -248,7 +249,7 @@ export class ImgenMonitorService {
         continue;
       }
 
-      if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') return job;
+      if (IMGEN_SETTLED.includes(job.status)) return job;
       await onUpdate(job);
       // Waiting for a game to close or for the prompt writer doesn't count toward the timeout
       // (ImGen expires held jobs and times out the writer itself)
