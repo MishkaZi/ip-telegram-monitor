@@ -26,6 +26,8 @@ export interface ImgenModel {
   presets: Array<{ id: string; name: string }>;
   /** Offered to the prompt writer in Auto mode. */
   autoEligible?: boolean;
+  /** Needs an uploaded reference image (ControlNet) — not usable from the bot. */
+  supportsReference?: boolean;
 }
 
 export interface ImgenStylePreset {
@@ -138,8 +140,11 @@ async function call<T>(fn: () => Promise<{ data: T }>): Promise<T> {
 }
 
 export const imgenClient = {
-  getStatus: (refresh = false) =>
-    call<ImgenStatus>(() => http.get('/api/status', { params: refresh ? { refresh: 1 } : undefined })),
+  getStatus: async (refresh = false) => {
+    const status = await call<ImgenStatus>(() => http.get('/api/status', { params: refresh ? { refresh: 1 } : undefined }));
+    // Reference-image models need an upload the bot doesn't offer; hide them so the buttons stay usable.
+    return { ...status, models: status.models.filter((m) => !m.supportsReference) };
+  },
 
   generate: async (params: ImgenGenerateParams) =>
     (await call<{ job: ImgenJob }>(() => http.post('/api/generate', params))).job,
