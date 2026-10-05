@@ -40,7 +40,7 @@ async function main(): Promise<void> {
       console.log('(none - no extreme weather)');
     } else {
       for (const a of alerts) {
-        console.log(`${a.emoji} ${a.title}: ${a.detail}`);
+        console.log(`${a.emoji} ${a.text}`);
       }
     }
 

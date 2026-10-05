@@ -1,9 +1,10 @@
 /**
  * Weather Monitor Service
  *
- * Sends a daily morning weather briefing (default 7:00 AM local time) that
- * LEADS with any extreme-weather alerts you'd want to act on:
- *   - Heat (close windows / turn on AC)
+ * Sends a daily morning weather briefing (default 7:00 AM local time):
+ * just today's highlights (sky, temps, likely rain) plus any
+ * extreme-weather alerts:
+ *   - Heat
  *   - Hamsin / Sharav (hot & dry)
  *   - Dust in the air / dust storm
  *   - Strong winds / hurricane-force gusts
@@ -23,11 +24,10 @@ import { getLogger } from '../utils/logger';
 import { getWeather, describeWeatherCode, type WeatherData } from './weather-checker';
 import type { TelegramService } from './telegram';
 
-/** A single extreme-weather alert line. */
+/** A single extreme-weather highlight, e.g. "🌬️ Strong winds, gusts 70 km/h". */
 export interface WeatherAlert {
   emoji: string;
-  title: string;
-  detail: string;
+  text: string;
 }
 
 /** Gust speed (km/h) considered hurricane force (Beaufort 12). */
@@ -139,7 +139,7 @@ export class WeatherMonitorService {
 
 /**
  * Evaluate all extreme-weather conditions against the configured thresholds.
- * Returns an ordered list of alerts (most "act now" first).
+ * Returns short highlights only (no advice), most important first.
  */
 export function evaluateAlerts(w: WeatherData): WeatherAlert[] {
   const alerts: WeatherAlert[] = [];
@@ -148,17 +148,9 @@ export function evaluateAlerts(w: WeatherData): WeatherAlert[] {
   // --- Dust (severe storm checked before generic dusty) ---
   if (w.dustMax !== null) {
     if (w.dustMax >= c.WEATHER_DUST_STORM_THRESHOLD) {
-      alerts.push({
-        emoji: '🌪️',
-        title: 'DUST STORM',
-        detail: `Airborne dust up to ${Math.round(w.dustMax)} µg/m³. Keep all windows shut and run AC on recirculate.`,
-      });
+      alerts.push({ emoji: '🌪️', text: 'Dust storm' });
     } else if (w.dustMax >= c.WEATHER_DUST_THRESHOLD) {
-      alerts.push({
-        emoji: '💨',
-        title: 'Dusty air',
-        detail: `Dust up to ${Math.round(w.dustMax)} µg/m³. Close windows to keep dust out.`,
-      });
+      alerts.push({ emoji: '💨', text: 'Dusty air' });
     }
   }
 
@@ -170,28 +162,14 @@ export function evaluateAlerts(w: WeatherData): WeatherAlert[] {
     w.humidityMin <= c.WEATHER_HUMIDITY_LOW_THRESHOLD;
 
   if (isSharav) {
-    alerts.push({
-      emoji: '🥵',
-      title: 'Sharav / Hamsin (hot & dry)',
-      detail:
-        `High ${Math.round(w.tempMax)}°C with humidity down to ${Math.round(w.humidityMin as number)}%. ` +
-        `Stay hydrated, AC on, keep windows closed through midday.`,
-    });
+    alerts.push({ emoji: '🥵', text: `Sharav, humidity ${Math.round(w.humidityMin as number)}%` });
   } else if (!isNaN(w.tempMax) && w.tempMax >= c.WEATHER_TEMP_MAX_THRESHOLD) {
-    alerts.push({
-      emoji: '🔥',
-      title: 'Hot day',
-      detail: `High of ${Math.round(w.tempMax)}°C (feels like ${Math.round(w.apparentMax)}°C). Close windows midday and run the AC.`,
-    });
+    alerts.push({ emoji: '🔥', text: 'Hot day' });
   }
 
   // --- Cold night ---
   if (!isNaN(w.tempMin) && w.tempMin <= c.WEATHER_TEMP_MIN_THRESHOLD) {
-    alerts.push({
-      emoji: '❄️',
-      title: 'Cold night',
-      detail: `Low of ${Math.round(w.tempMin)}°C. Dress warm / turn on heating.`,
-    });
+    alerts.push({ emoji: '❄️', text: 'Cold night' });
   }
 
   // --- Wind / hurricane-force gusts ---
@@ -199,74 +177,58 @@ export function evaluateAlerts(w: WeatherData): WeatherAlert[] {
     const hurricane = w.windGustMax >= HURRICANE_GUST_KMH;
     alerts.push({
       emoji: hurricane ? '🌀' : '🌬️',
-      title: hurricane ? 'Hurricane-force winds' : 'Strong winds',
-      detail: `Gusts up to ${Math.round(w.windGustMax)} km/h. Secure loose items outside and shut windows/shutters.`,
+      text: `${hurricane ? 'Hurricane-force winds' : 'Strong winds'}, gusts ${Math.round(w.windGustMax)} km/h`,
     });
   }
 
   // --- Thunderstorms ---
   if (THUNDERSTORM_CODES.includes(w.weatherCode)) {
-    const d = describeWeatherCode(w.weatherCode);
-    alerts.push({
-      emoji: '⛈️',
-      title: d.text,
-      detail: `Thunderstorms expected. Close windows and unplug sensitive electronics if it turns severe.`,
-    });
+    alerts.push({ emoji: '⛈️', text: 'Thunderstorms' });
   }
 
   // --- Heavy rain ---
   if (w.precipitationSum >= c.WEATHER_RAIN_THRESHOLD) {
-    alerts.push({
-      emoji: '🌧️',
-      title: 'Heavy rain',
-      detail: `About ${Math.round(w.precipitationSum)} mm expected today. Close windows and watch for flooding.`,
-    });
+    alerts.push({ emoji: '🌧️', text: `Heavy rain, ~${Math.round(w.precipitationSum)} mm` });
   }
 
   return alerts;
 }
 
+/** Rain chance (%) at which a normal rain line is worth showing. */
+const RAIN_MENTION_PROB = 30;
+
 /**
- * Format the full briefing message (plain text, no Markdown).
+ * Format the short briefing (plain text): date, sky + temps, then only
+ * the highlights that matter today.
  */
 export function formatBriefing(w: WeatherData, alerts: WeatherAlert[]): string {
   const sky = describeWeatherCode(w.weatherCode);
-  const header = `🌤️ Weather Briefing — ${w.locationName}\n${formatDate(w.date, w.timezone)}`;
+  const feels =
+    w.apparentMax - w.tempMax >= 3 ? ` (feels ${Math.round(w.apparentMax)}°)` : '';
 
-  let alertBlock: string;
-  if (alerts.length > 0) {
-    const heading = `⚠️ EXTREME WEATHER ALERT${alerts.length > 1 ? 'S' : ''}:`;
-    const lines = alerts.map((a) => `${a.emoji} ${a.title}\n   ${a.detail}`).join('\n\n');
-    alertBlock = `${heading}\n\n${lines}`;
-  } else {
-    alertBlock = `✅ No extreme weather expected today.`;
+  const lines = [
+    `🌤️ Today, ${formatDate(w.date, w.timezone)}`,
+    `${sky.emoji} ${sky.text}, ${Math.round(w.tempMin)}–${Math.round(w.tempMax)}°C${feels}`,
+  ];
+
+  // Mention ordinary rain only when it's likely and not already a heavy-rain alert
+  const heavyRain = w.precipitationSum >= config.WEATHER_RAIN_THRESHOLD;
+  if (!heavyRain && w.precipitationProbMax !== null && w.precipitationProbMax >= RAIN_MENTION_PROB) {
+    lines.push(`☔ Rain ${Math.round(w.precipitationProbMax)}%`);
   }
 
-  const forecastLines = [
-    `${sky.emoji} ${sky.text}`,
-    `🌡️ ${Math.round(w.tempMin)}–${Math.round(w.tempMax)}°C (feels like ${Math.round(w.apparentMax)}°C)`,
-    w.humidityMin !== null ? `💧 Humidity low ${Math.round(w.humidityMin)}%` : null,
-    `🌬️ Wind gusts up to ${Math.round(w.windGustMax)} km/h`,
-    w.precipitationProbMax !== null
-      ? `🌧️ Rain chance ${Math.round(w.precipitationProbMax)}% (${w.precipitationSum.toFixed(1)} mm)`
-      : `🌧️ Rain ${w.precipitationSum.toFixed(1)} mm`,
-    w.dustMax !== null ? `💨 Dust peak ${Math.round(w.dustMax)} µg/m³` : null,
-    w.uvIndexMax !== null ? `☀️ UV index ${Math.round(w.uvIndexMax)}` : null,
-  ]
-    .filter((line): line is string => line !== null)
-    .join('\n');
+  for (const a of alerts) lines.push(`${a.emoji} ${a.text}`);
 
-  return `${header}\n\n${alertBlock}\n\n📋 Today's forecast:\n${forecastLines}`;
+  return lines.join('\n');
 }
 
-/** Human-friendly date, e.g. "Saturday, 18 Jul 2026". */
+/** Short date, e.g. "Sat 18 Jul". */
 function formatDate(isoDate: string, timeZone: string): string {
   try {
     return new Date(`${isoDate}T12:00:00Z`).toLocaleDateString('en-GB', {
-      weekday: 'long',
+      weekday: 'short',
       day: 'numeric',
       month: 'short',
-      year: 'numeric',
       timeZone,
     });
   } catch {
